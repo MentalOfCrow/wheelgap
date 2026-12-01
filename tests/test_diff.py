@@ -1967,6 +1967,37 @@ def test_diff_git_ref_new_python_error_names_the_ref(fake_pypi, tmp_path, monkey
 
 
 @needs_git
+def test_diff_unpinned_git_ref_matches_markers_on_the_old_side_python(fake_pypi, tmp_path, monkeypatch, capsys):
+    # The new ref drops .python-version, so it runs on the old ref's 3.15: the working tree's
+    # required-environments marker must be matched on 3.15 too, not on the Python running wheelgap.
+    repo = interpreter_repo(tmp_path, monkeypatch, {"requirements.txt": REQS, ".python-version": "3.15\n"}, {})
+    git("branch", "pinned", cwd=repo)
+    git("rm", "-q", ".python-version", cwd=repo)
+    git("commit", "-qm", "unpin", cwd=repo)
+    (repo / "pyproject.toml").write_text(
+        "[tool.uv]\nrequired-environments = ["
+        "\"python_version == '3.15' and sys_platform == 'win32' and platform_machine == 'ARM64'\"]\n",
+        encoding="utf-8",
+    )
+    assert main(["pinned:requirements.txt", "HEAD:requirements.txt", "--json"]) == 0
+    assert [(t["python"], t["platform"]) for t in json.loads(capsys.readouterr().out)["targets"]] == [
+        ("3.15", "win-arm64")
+    ]
+
+
+@needs_git
+def test_diff_git_refs_without_a_python_use_the_working_tree_python(fake_pypi, repo, capsys):
+    # Neither ref commits a Python (a gitignored .python-version, say): the working tree's sets both sides.
+    (repo / "pyproject.toml").write_text(
+        '[tool.wheelgap]\npython = ["3.13"]\ntargets = ["win-arm64"]', encoding="utf-8"
+    )
+    assert main(["HEAD:uv.lock", "HEAD:uv.lock", "--json"]) == 0
+    assert [(t["python"], t["platform"]) for t in json.loads(capsys.readouterr().out)["targets"]] == [
+        ("3.13", "win-arm64")
+    ]
+
+
+@needs_git
 def test_diff_explicit_python_keeps_one_python_for_both_sides(fake_pypi, tmp_path, monkeypatch, capsys):
     interpreter_repo(
         tmp_path,

@@ -1408,6 +1408,12 @@ def _main(argv: list[str] | None, prog: str) -> int:
                     read.append((read_git_ref(*ref, Path(tmp)) if ref is not None else path, ref))
                 for (path, _), label in zip(read, (args.old, args.new), strict=True):
                     _input_index_url(path, label)  # before any lookup, for either side
+            # The old side's own Python, read now so it can stand in for an unpinned new side's when markers are
+            # matched below, as it does when the targets are made.
+            old_set = project_python(read[0][0]) if read and not args.python else SideSetting()
+            local_pythons = config.get("python") or read_python_version(project_dir(config_inputs))
+            where = "[tool.wheelgap] python" if config.get("python") else ".python-version"
+            local_set = SideSetting(local_pythons, where) if local_pythons else SideSetting()
             if args.python:
                 new_set = SideSetting()
             elif read and (new_ref := read[1][1]) is not None:
@@ -1419,14 +1425,17 @@ def _main(argv: list[str] | None, prog: str) -> int:
                     shown = f"{new_ref[0]}:{folder}/" if folder else f"{new_ref[0]}:"
                     copy = str(Path(read[1][0]).parent) + os.sep
                     raise SourceError(str(e).replace(copy, shown)) from None
+                if not new_set.pythons and not old_set.pythons:
+                    # Neither ref names a Python: the working tree's (an uncommitted or ignored .python-version)
+                    # still sets both sides', as before.
+                    new_set = local_set
             else:
-                local_pythons = config.get("python") or read_python_version(project_dir(config_inputs))
-                where = "[tool.wheelgap] python" if config.get("python") else ".python-version"
-                new_set = SideSetting(local_pythons, where) if local_pythons else SideSetting()
+                new_set = local_set
             pythons = args.python or new_set.pythons
             platforms = args.target or config.get("targets", [])
             if not platforms and pyproject:
-                platforms = load_uv_targets(pyproject, pythons or [running_python()])
+                # An unpinned new side runs on the old side's Python (side_targets), so match markers on that.
+                platforms = load_uv_targets(pyproject, pythons or old_set.pythons or [running_python()])
                 if platforms:
                     note = (
                         f"wheelgap: note: targets from {pyproject} [tool.uv] required-environments: "
@@ -1479,7 +1488,6 @@ def _main(argv: list[str] | None, prog: str) -> int:
             else:
                 old_targets = targets
                 if args.dockerfile is not None or not args.python:
-                    old_set = project_python(read[0][0]) if not args.python else SideSetting()
                     if args.dockerfile is not None:
                         if not Path(args.dockerfile).is_file():
                             raise SourceError(f"--dockerfile {args.dockerfile}: no such file")

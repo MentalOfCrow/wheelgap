@@ -29,7 +29,8 @@ Python then builds from source. So without `-p`, each side is checked on the Pyt
 - else its own `python` in `[tool.wheelgap]`, else its own `.python-version`. Each `REF:PATH` side reads
   `pyproject.toml` and `.python-version` beside `PATH` at its ref. A file or directory input reads them from
   the working tree;
-- else the other side's (a side with none of these runs where the other does), else the running Python.
+- else the other side's (a side with none of these runs where the other does), else, for a `REF:PATH` new
+  side, the working tree's, else the running Python.
 
 When the two sides differ, each new target is compared with an old one. The platform: the same one, else the same
 architecture across a change of libc (an image moved from Debian to Alpine compares `musl-x86_64` with `linux-x86_64`).
