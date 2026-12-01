@@ -1410,8 +1410,15 @@ def _main(argv: list[str] | None, prog: str) -> int:
                     _input_index_url(path, label)  # before any lookup, for either side
             if args.python:
                 new_set = SideSetting()
-            elif read and read[1][1] is not None:
-                new_set = project_python(read[1][0], strict=True)
+            elif read and (new_ref := read[1][1]) is not None:
+                try:
+                    new_set = project_python(read[1][0], strict=True)
+                except SourceError as e:
+                    # Name the ref's file as typed, not the temporary copy that's gone after the run.
+                    folder = posixpath.dirname(new_ref[1].replace("\\", "/"))
+                    shown = f"{new_ref[0]}:{folder}/" if folder else f"{new_ref[0]}:"
+                    copy = str(Path(read[1][0]).parent) + os.sep
+                    raise SourceError(str(e).replace(copy, shown)) from None
             else:
                 local_pythons = config.get("python") or read_python_version(project_dir(config_inputs))
                 where = "[tool.wheelgap] python" if config.get("python") else ".python-version"

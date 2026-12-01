@@ -1952,6 +1952,21 @@ def test_diff_reads_python_from_both_git_refs(fake_pypi, tmp_path, monkeypatch, 
 
 
 @needs_git
+def test_diff_git_ref_new_python_error_names_the_ref(fake_pypi, tmp_path, monkeypatch, capsys):
+    repo = interpreter_repo(tmp_path, monkeypatch, {"requirements.txt": REQS, ".python-version": "3.13\n"}, {})
+    git("switch", "-q", "-c", "bad-python", cwd=repo)
+    (repo / "pyproject.toml").write_text('[tool.wheelgap]\npython = [""]\n', encoding="utf-8")
+    git("add", "pyproject.toml", cwd=repo)
+    git("commit", "-qm", "empty python", cwd=repo)
+    git("switch", "-q", "-", cwd=repo)
+    (repo / "pyproject.toml").unlink(missing_ok=True)
+    assert main(["HEAD:requirements.txt", "bad-python:requirements.txt", "-t", "linux-x86_64", "--json"]) == 2
+    message = json.loads(capsys.readouterr().out)["error"]["message"]
+    assert message.startswith("bad-python:pyproject.toml: [tool.wheelgap] python is empty")
+    assert "wheelgap-diff-" not in message
+
+
+@needs_git
 def test_diff_explicit_python_keeps_one_python_for_both_sides(fake_pypi, tmp_path, monkeypatch, capsys):
     interpreter_repo(
         tmp_path,
