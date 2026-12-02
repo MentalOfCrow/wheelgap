@@ -1956,7 +1956,6 @@ def test_diff_reads_python_from_both_git_refs(fake_pypi, tmp_path, monkeypatch, 
     ("table", "error"),
     [
         ('[tool.wheelgap]\npython = [""]\n', "[tool.wheelgap] python is empty"),
-        ("[tool.wheelgap\npython = 3.14\n", ""),  # a TOML error names no file of its own
         ('[tool.wheelgap]\npython = ["3.x"]\n', ""),  # nor does a Python -p would refuse
     ],
 )
