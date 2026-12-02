@@ -1952,28 +1952,42 @@ def test_diff_reads_python_from_both_git_refs(fake_pypi, tmp_path, monkeypatch, 
 
 
 @needs_git
-def test_diff_git_ref_new_python_error_names_the_ref(fake_pypi, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("table", "error"),
+    [
+        ('[tool.wheelgap]\npython = [""]\n', "[tool.wheelgap] python is empty"),
+        ("[tool.wheelgap\npython = 3.14\n", ""),  # a TOML error names no file of its own
+        ('[tool.wheelgap]\npython = ["3.x"]\n', ""),  # nor does a Python -p would refuse
+    ],
+)
+def test_diff_git_ref_new_python_error_names_the_ref(fake_pypi, tmp_path, monkeypatch, capsys, table, error):
     repo = interpreter_repo(tmp_path, monkeypatch, {"requirements.txt": REQS, ".python-version": "3.13\n"}, {})
     git("switch", "-q", "-c", "bad-python", cwd=repo)
-    (repo / "pyproject.toml").write_text('[tool.wheelgap]\npython = [""]\n', encoding="utf-8")
+    (repo / "pyproject.toml").write_text(table, encoding="utf-8")
     git("add", "pyproject.toml", cwd=repo)
     git("commit", "-qm", "empty python", cwd=repo)
     git("switch", "-q", "-", cwd=repo)
     (repo / "pyproject.toml").unlink(missing_ok=True)
     assert main(["HEAD:requirements.txt", "bad-python:requirements.txt", "-t", "linux-x86_64", "--json"]) == 2
     message = json.loads(capsys.readouterr().out)["error"]["message"]
-    assert message.startswith("bad-python:pyproject.toml: [tool.wheelgap] python is empty")
+    assert message.startswith(f"bad-python:pyproject.toml: {error}")
     assert "wheelgap-diff-" not in message
 
 
 @needs_git
-def test_diff_unpinned_git_ref_matches_markers_on_the_old_side_python(fake_pypi, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("checkout_python", [None, "3.12\n"])
+def test_diff_unpinned_git_ref_matches_markers_on_the_old_side_python(
+    fake_pypi, tmp_path, monkeypatch, capsys, checkout_python
+):
     # The new ref drops .python-version, so it runs on the old ref's 3.15: the working tree's
-    # required-environments marker must be matched on 3.15 too, not on the Python running wheelgap.
+    # required-environments marker must be matched on 3.15 too, not on the Python running wheelgap. An
+    # uncommitted .python-version in the checkout doesn't count, since the old ref names a Python.
     repo = interpreter_repo(tmp_path, monkeypatch, {"requirements.txt": REQS, ".python-version": "3.15\n"}, {})
     git("branch", "pinned", cwd=repo)
     git("rm", "-q", ".python-version", cwd=repo)
     git("commit", "-qm", "unpin", cwd=repo)
+    if checkout_python is not None:
+        (repo / ".python-version").write_text(checkout_python, encoding="utf-8")
     (repo / "pyproject.toml").write_text(
         "[tool.uv]\nrequired-environments = ["
         "\"python_version == '3.15' and sys_platform == 'win32' and platform_machine == 'ARM64'\"]\n",

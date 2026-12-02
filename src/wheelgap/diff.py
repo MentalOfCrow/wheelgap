@@ -1150,7 +1150,9 @@ def project_python(path: str, *, strict: bool = False) -> SideSetting:
                 make_targets(list(python), ["linux-x86_64"])  # a value -p would refuse: same note
         except (SourceError, TargetError, tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
             if strict:
-                raise
+                if isinstance(e, SourceError) and str(pyproject) in str(e):
+                    raise
+                raise SourceError(f"{pyproject}: {e}") from None  # name the file, as a TOML or Python error doesn't
             # Only the old side's Python is wanted from it: a table the change fixes mustn't fail the check.
             print(f"wheelgap: note: the old side's [tool.wheelgap] isn't read ({e})", file=sys.stderr)
             python = None

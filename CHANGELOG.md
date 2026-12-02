@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `wheelgap diff` with a `REF:PATH` new side (`wheelgap diff main:uv.lock feature:uv.lock`) now takes that side's Python from the `[tool.wheelgap] python` or `.python-version` committed at its ref, as the old side already did, instead of from the working tree, so a Python bump on the new branch is caught. An uncommitted Python setting now applies only when neither ref names a Python; targets and the other `[tool.wheelgap]` settings still come from the working tree (#911, thanks [@MentalOfCrow](https://github.com/MentalOfCrow))
+- `wheelgap diff` with a `REF:PATH` new side (`wheelgap diff main:uv.lock feature:uv.lock`) now takes that side's Python from the `[tool.wheelgap] python` or `.python-version` committed at its ref, as the old side already did, instead of from the working tree, so a Python bump on the new branch is caught. An uncommitted Python setting now applies only when neither ref names a Python; targets and the other `[tool.wheelgap]` settings still come from the working tree, but a `[tool.wheelgap]` table at the new ref that can't be read now stops the check with an error naming `REF:pyproject.toml` (#911, thanks [@MentalOfCrow](https://github.com/MentalOfCrow))
 
 ## 0.16.0 (2026-12-01)
 
