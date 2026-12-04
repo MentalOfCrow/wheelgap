@@ -6,6 +6,7 @@ import sys
 
 import pytest
 from conftest import FIXTURES
+from packaging import tags
 
 from wheelgap.cli import main
 from wheelgap.install_log import (
@@ -756,6 +757,79 @@ def test_needs_the_python_and_platform_the_install_ran_on(capsys, given):
         main(["--from-log", str(FIXTURES / "pip23-laggard.log"), *given])
     assert e.value.code == 2
     assert "--from-log needs the Python and platform the install ran on: pass -p and -t" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("hint", "flags", "expected_platform", "expected_note"),
+    [
+        (
+            "Using CPython 3.13.1 interpreter at: /usr/local/bin/python3",
+            [],
+            "musl-aarch64",
+            "Python 3.13 (from the log's uv interpreter line) on musl-aarch64 (this machine)",
+        ),
+        (
+            "creating build/lib.win-arm64-cpython-313",
+            [],
+            "win-arm64",
+            "Python 3.13 (from the log's pip build path) on win-arm64 (from the log's pip build path)",
+        ),
+        (
+            r"copying foo.py -> build\temp.win-amd64-cpython-313\foo.py",
+            ["-p", "3.12"],
+            "win-amd64",
+            "win-amd64 (from the log's pip build path)",
+        ),
+        (
+            "creating build/lib.macosx-14.0-arm64-cpython-313",
+            ["-t", "win-arm64"],
+            "win-arm64",
+            "Python 3.13 (from the log's pip build path)",
+        ),
+    ],
+)
+def test_infers_missing_log_target_options(
+    tmp_path, capsys, fake_pypi, monkeypatch, hint, flags, expected_platform, expected_note
+):
+    monkeypatch.setattr(tags, "platform_tags", lambda: iter(["musllinux_1_2_aarch64", "linux_aarch64"]))
+    path = tmp_path / "install.log"
+    path.write_text(hint + "\n" + log("pip23-laggard.log"), encoding="utf-8")
+    _, out, err = run(capsys, "--from-log", str(path), *flags, "--no-cache", "--json")
+    report = json.loads(out)
+    (target,) = report["targets"]
+    assert target["python"] == ("3.12" if "-p" in flags else "3.13")
+    (pkg,) = report["packages"]
+    assert list(pkg["results"]) == [expected_platform]
+    assert f"checking {expected_note};" in err
+
+
+@pytest.mark.parametrize(
+    ("paths", "error"),
+    [
+        ("build/lib.win-arm64-cpython-312\nbuild/temp.win-arm64-cpython-313", "more than one Python version"),
+        ("build/lib.win-arm64-cpython-313\nbuild/lib.win-amd64-cpython-313", "more than one platform"),
+        ("build/lib.solaris-sparc-cpython-313", "could not determine the platform"),
+    ],
+)
+def test_ambiguous_or_unsupported_log_targets_require_flags(tmp_path, capsys, paths, error):
+    path = tmp_path / "install.log"
+    path.write_text(paths + "\n" + log("pip23-laggard.log"), encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        main(["--from-log", str(path)])
+    assert e.value.code == 2
+    assert error in capsys.readouterr().err
+
+
+def test_explicit_target_ignores_conflicting_log_hints(tmp_path, capsys, fake_pypi):
+    path = tmp_path / "install.log"
+    path.write_text(
+        "build/lib.win-arm64-cpython-312\nbuild/temp.win-amd64-cpython-313\n" + log("pip23-laggard.log"),
+        encoding="utf-8",
+    )
+    _, out, err = run(capsys, "--from-log", str(path), "-p", "3.13", "-t", "win-amd64", "--no-cache", "--json")
+    (pkg,) = json.loads(out)["packages"]
+    assert list(pkg["results"]) == ["win-amd64"]
+    assert "checking " not in err
 
 
 @pytest.mark.parametrize(

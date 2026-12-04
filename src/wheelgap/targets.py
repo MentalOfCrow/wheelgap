@@ -269,6 +269,19 @@ def _suggest(name: str) -> str | None:
     return None
 
 
+def running_platform() -> str | None:
+    """Map the running interpreter's preferred wheel platform tag to a wheelgap target."""
+    tag = next(tags.platform_tags(), "")
+    if m := re.fullmatch(r"(manylinux|musllinux)_\d+_\d+_(\w+)", tag):
+        family = "musl" if m[1] == "musllinux" else "linux"
+        name = f"{family}-{m[2]}"
+    elif m := re.fullmatch(r"macosx_\d+_\d+_(\w+)", tag):
+        name = f"macos-{m[1]}"
+    else:
+        name = tag.replace("_", "-")
+    return name if name in PLATFORMS else None
+
+
 def resolve_platform(name: str) -> str:
     try:
         return _LOOKUP[_norm(name)]

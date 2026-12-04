@@ -670,8 +670,12 @@ A wheel that would fit but whose release was yanked is named with the reason `ya
 
 `--from-log FILE` reads a failed pip, uv, Poetry or PDM install log (`-` reads stdin), finds the
 packages that failed to build, and checks each one as `--explain --suggest` does: why no wheel fits, and the release
-that has one. The log doesn't say where the install ran, so pass `-p` and `-t` for that machine (or `--dockerfile` for
-a docker build); without them it's an error.
+that has one. Pass `-p` and `-t` for the machine that ran the install (or `--dockerfile` for a Docker build).
+If either flag is missing, wheelgap can use the Python version from uv's `Using CPython X.Y.Z interpreter at:`
+line or pip's `build/lib.PLATFORM-cpython-XY` and `build/temp.PLATFORM-cpython-XY` paths. It uses the platform
+from a pip build path when available, or the machine running wheelgap when the log only names Python. A note
+shows the inferred values. Pass explicit flags if the log has no Python hint, has conflicting hints for
+a missing flag, or names a platform wheelgap doesn't recognize.
 
 ```bash
 wheelgap --from-log install.log -p 3.13 -t win-arm64

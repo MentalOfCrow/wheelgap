@@ -62,7 +62,15 @@ from .dockerfile import (
     read_dockerfile,
 )
 from .github import github_annotations, relative_path, workflow_command
-from .install_log import LATEST_NOTE, failed_builds, log_source, ran_on_pypy, read_log, uv_failed_names
+from .install_log import (
+    LATEST_NOTE,
+    failed_builds,
+    log_source,
+    log_target_hints,
+    ran_on_pypy,
+    read_log,
+    uv_failed_names,
+)
 from .junit import write_junit
 from .logsafe import guarded_output, write_command
 from .offline import require_offline, undo_offline
@@ -137,6 +145,7 @@ from .targets import (
     resolve_distro,
     resolve_platform,
     resolve_platforms,
+    running_platform,
 )
 
 EXAMPLES = """\
@@ -303,7 +312,7 @@ def make_parser() -> argparse.ArgumentParser:
         "--from-log",
         metavar="FILE",
         help="read the packages a failed pip, uv, Poetry or PDM install couldn't build from its log FILE (- for stdin) "
-        "and check them with --explain --suggest; needs -p and -t (or --dockerfile) for where the install ran",
+        "and check them with --explain --suggest; reads Python and platform hints when -p or -t is missing",
     )
     p.add_argument("--all", action="store_true", help="show every package, not just the ones with gaps")
     p.add_argument("--explain", action="store_true", help="for each gap, list the wheels that were rejected and why")
@@ -2209,6 +2218,35 @@ def gap_wheel_fills(
     return fills
 
 
+def infer_from_log_target(args: argparse.Namespace, parser: argparse.ArgumentParser, text: str) -> None:
+    pythons, platforms = log_target_hints(text)
+    if not pythons:
+        parser.error(
+            "--from-log needs the Python and platform the install ran on: pass -p and -t, "
+            "such as -p 3.13 -t win-arm64 (or --dockerfile for a docker build)"
+        )
+    inferred = []
+    if not args.python:
+        if len(pythons) > 1:
+            parser.error("--from-log found more than one Python version in the log; pass -p for the failed build")
+        python, source = next(iter(pythons.items()))
+        args.python = [python]
+        inferred.append(f"Python {python} (from {source})")
+    if not args.target:
+        if len(platforms) > 1:
+            parser.error("--from-log found more than one platform in the log; pass -t for the failed build")
+        platform = next(iter(platforms)) if platforms else running_platform()
+        if platform is None:
+            parser.error("--from-log could not determine the platform; pass -t for the failed build")
+        args.target = [platform]
+        source = "from the log's pip build path" if platforms else "this machine"
+        inferred.append(f"{platform} ({source})")
+    print(
+        f"wheelgap: note: checking {' on '.join(inferred)}; pass -p and -t if the install ran elsewhere",
+        file=sys.stderr,
+    )
+
+
 def main(argv: list[str] | None = None, *, project: Path | None = None) -> int:
     """The command line. `project`: the folder whose pyproject.toml and .python-version apply when no input names one
     (the MCP server's check_dist passes the dist folder's project, not the server's working directory)."""
@@ -2308,12 +2346,6 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         ]
         if given:
             parser.error(f"--from-log checks the packages in the log, so it can't be used with {', '.join(given)}")
-        if not args.dockerfile and not (args.python and args.target):
-            # The log doesn't say where it ran, and the machine wheelgap runs on is often not that one.
-            parser.error(
-                "--from-log needs the Python and platform the install ran on: pass -p and -t, "
-                "such as -p 3.13 -t win-arm64 (or --dockerfile for a docker build)"
-            )
         args.explain = True
         if args.suggest is None:  # --no-suggest still turns it off
             args.suggest = True
@@ -2624,6 +2656,10 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                     f"{pin_short} patch isn't flagged",
                     file=sys.stderr,
                 )
+        log_text = None
+        if args.from_log is not None and not args.dockerfile and not (args.python and args.target):
+            log_text = read_log(args.from_log)
+            infer_from_log_target(args, parser, log_text)
         glibc_version, musl_version = libc_versions(args, config)
         pythons = (
             args.python
@@ -2715,7 +2751,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         else:
             check_index_url()  # WHEELGAP_INDEX_URL only matters for the JSON API
         if args.from_log is not None:
-            log_text = read_log(args.from_log)
+            if log_text is None:
+                log_text = read_log(args.from_log)
             failures = failed_builds(log_text, other_index=origin.other_index(index_url) is not None)
             on_pypy = ran_on_pypy(log_text)
             from_uv = uv_failed_names(log_text)  # uv's failed builds follow uv's Requires-Python rule (restored below)

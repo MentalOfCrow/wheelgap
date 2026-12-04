@@ -24,6 +24,7 @@ from packaging.utils import (
 from packaging.version import InvalidVersion, Version
 
 from .sources import _NAME_RE, Source, SourceError, requirement_to_package
+from .targets import PLATFORMS
 
 # pip and uv end with the summary, so a longer log keeps its last 8 MiB.
 MAX_LOG_BYTES = 8 * 1024 * 1024
@@ -35,6 +36,10 @@ _TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?")  # GitHu
 # Docker BuildKit's plain progress output: `#12 28.56 ` (step and seconds) on each line of a RUN's output, and `28.56 `
 # alone in the failed step's excerpt that `docker build` prints at the end.
 _BUILDKIT = re.compile(r"(?:#(?P<step>\d+) )?\d+\.\d+(?: |$)")
+_UV_INTERPRETER = re.compile(r"Using CPython ([0-9]+\.[0-9]+)\.[0-9]+ interpreter at: \S.*")
+_PIP_BUILD_PATH = re.compile(
+    r"(?<![\w.-])build[/\\](?:lib|temp)\.([a-z0-9_.-]+)-cpython-([0-9])([0-9]{1,2})(t?)(?=$|[\s/\\'\"])"
+)
 _NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
 # pip's own lines, not a build's output (which pip indents further): `Collecting cryptography==43.0.0 (from ...)`,
 # `Collecting cryptography>=42`, `Collecting x @ https://...`; `  Downloading cryptography-43.0.0.tar.gz (686 kB)`,
@@ -190,6 +195,24 @@ def ran_on_pypy(text: str) -> bool:
     a PyPy build prints. wheelgap checks CPython wheels only, so the caller must not read the log's failures as
     CPython gaps."""
     return bool(_PYPY.search(text))
+
+
+def log_target_hints(text: str) -> tuple[dict[str, str], set[str | None]]:
+    """Python versions with their source, and wheelgap platforms named by build paths (None if unsupported)."""
+    pythons: dict[str, str] = {}
+    platforms: set[str | None] = set()
+    for line in _ANSI.sub("", text).splitlines():
+        if m := _TIMESTAMP.match(line):
+            line = line[m.end() :]
+        if m := _BUILDKIT.match(line):
+            line = line[m.end() :]
+        if m := _UV_INTERPRETER.fullmatch(line):
+            pythons.setdefault(m[1], "the log's uv interpreter line")
+        for m in _PIP_BUILD_PATH.finditer(line):
+            pythons.setdefault(f"{m[2]}.{m[3]}{m[4]}", "the log's pip build path")
+            platform = re.sub(r"^macosx-[0-9]+\.[0-9]+-", "macos-", m[1])
+            platforms.add(platform if platform in PLATFORMS else None)
+    return pythons, platforms
 
 
 def uv_failed_names(text: str) -> set[str]:
