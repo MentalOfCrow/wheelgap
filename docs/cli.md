@@ -613,9 +613,11 @@ note. A file installed by two `uv pip install` lines with different cutoffs is a
 
 An `ENV UV_EXCLUDE_NEWER` (with a value written out, or made from earlier `ENV` and `ARG` values) is read as the
 `--exclude-newer` of each `uv pip install` line after it that gives none, as uv reads it: the flag wins over the
-variable, and uv exits on an empty value or one it can't read, so those are errors. Still refused: an `ARG
-UV_EXCLUDE_NEWER` (a `--build-arg` may set it), a value made from an `ARG` with no default, a `UV_EXCLUDE_NEWER=…` set on the `RUN`
-line itself, and a `uv sync` after the `ENV`, since uv checks the lock against it.
+variable, and uv exits on an empty value or one it can't read, so those are errors. So is a value written out before
+the command on the `RUN` line (`RUN UV_EXCLUDE_NEWER=2024-05-28 uv pip install …`), for that command alone and over
+the `ENV`'s. Still refused: an `ARG UV_EXCLUDE_NEWER` (a `--build-arg` may set it), a value made from an `ARG` with no
+default, a `UV_EXCLUDE_NEWER` the `RUN` sets any other way (`export`, `env`, a variable), and a `uv sync` after the
+`ENV`, since uv checks the lock against it.
 
 **What stays unknown, and is said in the notes:** the pip version the install lines run (a
 `pip install --upgrade pip` line is passed over; wheelgap answers for a current pip), and pip, setuptools and wheel

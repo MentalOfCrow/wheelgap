@@ -4684,6 +4684,22 @@ def test_cli_dockerfile_inputs_env_uv_exclude_newer(tmp_path, capsys, fake_pypi,
     assert [(package["version"], package["error"]) for package in packages] == [(version, None)] * 2
 
 
+def test_cli_dockerfile_inputs_run_uv_exclude_newer(tmp_path, capsys, fake_pypi, monkeypatch):
+    # `UV_EXCLUDE_NEWER=DATE uv pip install` gives the same answer as the flag, over an ENV's value.
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(FAKE_INDEX, "requestslike", _REQUESTS_LIKE)
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nENV UV_EXCLUDE_NEWER=2024-05-30T00:00:00Z\n"
+        "RUN UV_EXCLUDE_NEWER=2024-05-28 uv pip install --system 'requestslike>=2.31,<=2.32.3'\n",
+    )
+
+    main(["--dockerfile", str(path), "--dockerfile-inputs", "--json", "--no-cache"])
+    (package,) = json.loads(capsys.readouterr().out)["packages"]
+    assert (package["version"], package["error"]) == ("2.32.2", None)
+
+
 def test_cli_dockerfile_inputs_uv_exclude_newer_pin_uploaded_after(tmp_path, capsys, fake_pypi, monkeypatch):
     # A pin uploaded after the cutoff is unknown, since uv won't install it; each install keeps its own cutoff, on
     # one RUN too.
@@ -4862,9 +4878,43 @@ def test_dockerfile_requirements_refuses_env_uv_exclude_newer_it_cant_read(tmp_p
         dockerfile_requirements(path, uv_installs=set(), report=InputsReport())
 
 
-def test_dockerfile_requirements_refuses_run_uv_exclude_newer(tmp_path):
-    path = _context(tmp_path, "FROM python:3.12\nRUN UV_EXCLUDE_NEWER=2024-05-28 uv pip install --system six\n")
-    with pytest.raises(DockerfileError, match="UV_EXCLUDE_NEWER"):
+@pytest.mark.parametrize(
+    ("run", "cutoffs"),
+    [
+        ("UV_EXCLUDE_NEWER=2024-05-28 uv pip install --system six", ["2024-05-28"]),
+        ("UV_EXCLUDE_NEWER='2024-05-28T00:00:00Z' uv pip install --system six", ["2024-05-28T00:00:00Z"]),
+        # For that command alone, and the flag wins.
+        (
+            "UV_EXCLUDE_NEWER=2024-05-28 uv pip install --system six && uv pip install --system idna",
+            ["2024-05-28", None],
+        ),
+        ("UV_EXCLUDE_NEWER=2024-05-28 uv pip install --system --exclude-newer 2021-01-01 six", ["2021-01-01"]),
+    ],
+)
+def test_dockerfile_requirements_reads_run_uv_exclude_newer(tmp_path, run, cutoffs):
+    # The value on the RUN is the one uv sees, over an ENV's.
+    path = _context(tmp_path, f"FROM python:3.12\nENV UV_EXCLUDE_NEWER=2020-01-01\nRUN {run}\n")
+    report = InputsReport()
+    dockerfile_requirements(path, uv_installs=set(), report=report)
+    assert report.named_exclude_newer == [cutoff or "2020-01-01" for cutoff in cutoffs]
+
+
+@pytest.mark.parametrize(
+    ("run", "message"),
+    [
+        ("UV_EXCLUDE_NEWER= uv pip install --system six", ":2: UV_EXCLUDE_NEWER on this RUN must be a date"),
+        ("UV_EXCLUDE_NEWER=$D uv pip install --system six", ":2: UV_EXCLUDE_NEWER is set on this RUN"),
+        (
+            "export UV_EXCLUDE_NEWER=2024-05-28 && uv pip install --system six",
+            ":2: UV_EXCLUDE_NEWER is set on this RUN",
+        ),
+        ("env UV_EXCLUDE_NEWER=2024-05-28 uv pip install --system six", ":2: UV_EXCLUDE_NEWER is set on this RUN"),
+        ("UV_EXCLUDE_NEWER=2024-05-28 pip install six", ":2: UV_EXCLUDE_NEWER is set on this RUN"),
+    ],
+)
+def test_dockerfile_requirements_refuses_run_uv_exclude_newer(tmp_path, run, message):
+    path = _context(tmp_path, f"FROM python:3.12\nRUN {run}\n")
+    with pytest.raises(DockerfileError, match=re.escape(message)):
         dockerfile_requirements(path, uv_installs=set(), report=InputsReport())
 
 

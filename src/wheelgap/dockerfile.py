@@ -3799,6 +3799,8 @@ class _RunReader:
                     words = [_Word(f"{wrapper} {rest}", exact=False)]
             prefixed = len(assigns)  # `NAME=value command`: for that command alone
             prefix: dict[str, str | None] = {}
+            # `UV_EXCLUDE_NEWER=DATE uv pip install …`, as written: that command's --exclude-newer unless it gives one.
+            prefix_cutoff: str | None = None
             builtin = bool(words) and words[0].exact and words[0].text in _SETTING_BUILTINS
             # Before a POSIX special builtin (`:`, `eval`, `set`...) a NAME=value stays set in the shell: not in bash
             # (outside --posix), and not after `command` or `builtin`, which drop that.
@@ -3859,7 +3861,17 @@ class _RunReader:
             for position, (name, value) in enumerate(assigns):
                 if name.startswith("UV_"):
                     uv_settings.add(name)
-                if _installer_setting(name):
+                if (
+                    name == "UV_EXCLUDE_NEWER"
+                    and words
+                    and not builtin
+                    and not special_builtin
+                    and not wrappers
+                    and position < prefixed
+                    and value.exact
+                ):
+                    prefix_cutoff = value.text  # read below, once the command is known to be a uv pip install
+                elif _installer_setting(name):
                     risky_setting = name
                 if name in _UV_VALUES:
                     given = value.text if value.exact else None
@@ -3969,6 +3981,15 @@ class _RunReader:
                 kind, detail = self._classify(number, words, cwd, uv_system, stop, stdin) if words else ("shell", "")
             if kind in ("install", "installer-tools", "pip"):
                 names_installer = True
+            if prefix_cutoff is not None:
+                if not (isinstance(detail, _Install) and detail.uv and not detail.sync):
+                    risky_setting = "UV_EXCLUDE_NEWER"
+                elif detail.exclude_newer is None:  # uv takes the flag over the variable, and doesn't read it then
+                    try:
+                        parse_cutoff(prefix_cutoff)
+                    except ValueError as e:  # uv exits on a value it can't read, an empty one too
+                        stop(f"UV_EXCLUDE_NEWER on this RUN must be a date, a timestamp or a duration uv reads: {e}")
+                    detail.exclude_newer = prefix_cutoff
             if isinstance(detail, _Install):
                 if detail.uv:
                     uv_installs.append(detail)
@@ -6189,7 +6210,7 @@ def _dockerfile_requirements(
                         f"line {number}: uv sync with ENV {setting} on line {line} isn't read by "
                         "--dockerfile-inputs: uv checks the lock against the index it is given"
                     )
-        if install.uv and exclude_newer_env is not None and "--exclude-newer" not in install.uv_flags:
+        if install.uv and exclude_newer_env is not None and install.exclude_newer is None:
             line, value = exclude_newer_env
             if install.sync:
                 # uv sync checks the lock's exclude-newer against the one it is given, and may resolve again.
