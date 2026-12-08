@@ -23,6 +23,14 @@ Building an sdist runs the package's own build code on the machine that installs
   POETRY_INSTALLER_NO_BINARY override the file. Checked with Poetry 2.5.2: with only-binary alone it skips an
   sdist-only package's sdist and stops; with the name in no-binary too it builds that one, and it builds a directory
   dependency either way.
+- PDM (a pdm.lock): `only-binary = [":all:"]` in `[tool.pdm.resolution]` of the project's pyproject.toml, with each
+  package that must still build in `no-binary` (PDM 2.15.0 and later read the keys; 2.14 builds an sdist-only
+  package under them). A name in no-binary wins over only-binary's `:all:` (unearth's FormatControl checks the
+  name first), and PDM matches names canonically. PDM builds path, git and URL dependencies whatever the keys say.
+  PDM_ONLY_BINARY and PDM_NO_BINARY, where they're set, take the place of the keys (Project.env_or_setting), and
+  PDM reads them from pyproject.toml only, not pdm.toml. Checked with PDM 2.29.8, and 2.15.0 against 2.14.0 (with
+  their dependencies as of their release): with only-binary alone `pdm install` stops on an sdist-only package,
+  with the name in no-binary too it builds that one, and it builds a directory dependency either way.
 - pylock.toml: the same `--only-binary :all:` and `--no-binary NAME` as pip options, on the install command, since
   the lock holds no options. pip reads `-r pylock.toml` from 26.1 and takes `--no-binary` with it from 26.3 (before,
   it got the sdist from the index instead of the lock's, or failed); the order matters as above. pip builds a
@@ -81,11 +89,16 @@ from .sources import (
 from .targets import PLATFORMS, Target
 
 UV, PIP, POETRY = "uv", "pip", "poetry"
+PDM = "pdm"  # a pdm.lock: keys in [tool.pdm.resolution] of pyproject.toml
 PYLOCK = "pylock"  # a pylock.toml: pip's options, on the install command
 # Non-index packages in a poetry.lock (its source type) and a pylock.toml (its key) that the installer builds from
 # their own source, unless they're a wheel.
 _POETRY_SOURCE_TREES = ("git", "hg", "svn", "bzr", "directory", "file", "url")
 _PYLOCK_SOURCE_TREES = ("vcs", "directory", "archive")
+# A pdm.lock's non-index packages (sources.parse_pdm_lock's skip kinds), which PDM builds unless they're a wheel.
+_PDM_SOURCE_TREES = ("git", "hg", "svn", "bzr", "path", "url", "file")
+# PDM's settings that choose between a wheel and an sdist ([tool.pdm.resolution]).
+_PDM_BUILD_SETTINGS = ("no-binary", "only-binary", "prefer-binary")
 # Non-index packages in a uv.lock that uv builds from their own source unless no-build stops it.
 _UV_SOURCE_TREES = ("git", "path", "directory", "url", "editable")
 _TOOL_HEADER = rb"""\[\s*(?:tool|"tool"|'tool')\s*"""
@@ -132,7 +145,7 @@ class Plan:
     def settings(self) -> list[str]:
         """The lines to add: every listed name is a PEP 508 name, so it needs no TOML escaping beyond json.dumps."""
         names = self._allowed_names()
-        if self.installer == POETRY:
+        if self.installer in (POETRY, PDM):
             # Poetry compares a list's names as they're written (PackageFilterPolicy), against canonical names.
             lines = ['only-binary = [":all:"]']
             if names:
@@ -178,12 +191,15 @@ def plannable(sources: list[Source], settings_format: str | None = None) -> Sour
             f"--lockdown writes the settings for one input, not {len(sources)} ({', '.join(s.label for s in sources)})"
         )
     source = sources[0]
-    if source.kind not in (UV, "requirements", POETRY, PYLOCK) or (source.kind == UV and source.uv_script is not None):
+    if source.kind not in (UV, "requirements", POETRY, PDM, PYLOCK) or (
+        source.kind == UV and source.uv_script is not None
+    ):
         why = ""
-        if source.kind in ("pipfile", "pixi", "pdm"):
+        if source.kind in ("pipfile", "pixi"):
             why = ": what its installer can be told to refuse at install time hasn't been checked yet"
         raise SourceError(
-            "--lockdown writes settings for a project's uv.lock, a poetry.lock, a pylock.toml or a requirements file, "
+            "--lockdown writes settings for a project's uv.lock, a poetry.lock, a pdm.lock, a pylock.toml or a "
+            "requirements file, "
             f"not {source.label}{why}"
         )
     if settings_format is not None and source.kind != UV:
@@ -207,6 +223,10 @@ def existing_settings(source: Source) -> str | None:
         # The check doesn't apply poetry.toml's installer settings, so a plan over them would be wrong.
         if keys := _poetry_build_settings(source):
             return f"{already}: poetry.toml sets {', '.join(f'installer.{k}' for k in keys)}"
+    elif source.kind == PDM:
+        # The check doesn't apply [tool.pdm.resolution]'s binary settings either.
+        if keys := _pdm_build_settings(source):
+            return f"{already}: pyproject.toml sets {', '.join(f'tool.pdm.resolution.{k}' for k in keys)}"
     elif source.kind == PYLOCK:
         pass  # the options go on the command line: the lock holds none
     else:
@@ -235,6 +255,26 @@ def _poetry_build_settings(source: Source) -> list[str]:
     return [k for k in ("no-binary", "only-binary") if k in installer]
 
 
+def _pdm_build_settings(source: Source) -> list[str]:
+    """The binary settings in [tool.pdm.resolution] of the pyproject.toml beside the pdm.lock, the only file PDM reads
+    them from (Project.get_setting): one that can't be read counts as having them all."""
+    if source.path is None:
+        return []
+    path = _input_folder(source.path) / "pyproject.toml"
+    if not path.exists():
+        return []
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return list(_PDM_BUILD_SETTINGS)
+    tool = data.get("tool", {})
+    pdm = tool.get("pdm", {}) if isinstance(tool, dict) else None
+    resolution = pdm.get("resolution", {}) if isinstance(pdm, dict) else None
+    if not isinstance(resolution, dict):
+        return list(_PDM_BUILD_SETTINGS)
+    return [k for k in _PDM_BUILD_SETTINGS if k in resolution]
+
+
 def _lock_tables(source: Source, key: str) -> list[dict]:
     """The lock's own package tables (poetry.lock's `package`, pylock.toml's `packages`), read again for what the
     check keeps no copy of: a non-index package's URL or path."""
@@ -247,11 +287,16 @@ def _lock_tables(source: Source, key: str) -> list[dict]:
 
 
 def _source_trees(source: Source) -> list[Build]:
-    """A poetry.lock's or pylock.toml's non-index packages that build from their own source: not a wheel's URL or
-    path. One the lock doesn't say is a wheel counts as a build."""
+    """A poetry.lock's, pdm.lock's or pylock.toml's non-index packages that build from their own source: not a
+    wheel's URL or path. One the lock doesn't say is a wheel counts as a build."""
     if source.path is None:
         return []
-    key, kinds = ("package", _POETRY_SOURCE_TREES) if source.kind == POETRY else ("packages", _PYLOCK_SOURCE_TREES)
+    kinds: tuple[str, ...] = _PYLOCK_SOURCE_TREES
+    key = "packages"
+    if source.kind == POETRY:
+        key, kinds = "package", _POETRY_SOURCE_TREES
+    elif source.kind == PDM:
+        key, kinds = "package", _PDM_SOURCE_TREES
     tables: dict[tuple[str, object], list[dict]] = {}
     for t in _lock_tables(source, key):
         tables.setdefault((canonicalize_name(str(t.get("name", ""))), t.get("version")), []).append(t)
@@ -264,6 +309,8 @@ def _source_trees(source: Source) -> list[Build]:
             if source.kind == POETRY:
                 src = t.get("source")
                 where.append(src.get("url") if isinstance(src, dict) else None)
+            elif source.kind == PDM:
+                where += [t.get(k) for k in ("url", "path", "file")]
             elif isinstance(archive := t.get("archive"), dict):
                 where += [archive.get("url"), archive.get("path")]
         if any(isinstance(w, str) and _is_wheel_name(w) for w in where):
@@ -300,7 +347,7 @@ def write_target(source: Source) -> WriteTarget:
     if source.kind == "requirements" and source.path is not None:
         return _requirements_target(source)
     if source.kind != UV or source.path is None:
-        what = "poetry.toml" if source.kind == POETRY else "the install command" if source.kind == PYLOCK else ""
+        what = {POETRY: "poetry.toml", PDM: "pyproject.toml", PYLOCK: "the install command"}.get(source.kind or "", "")
         raise SourceError(
             "--write takes a project's uv.lock or a requirements file"
             + (f": add what lockdown prints to {what} yourself" if what else "")
@@ -668,6 +715,9 @@ def plan(source: Source, rows: list[Row], targets: list[Target]) -> Plan:
         # Poetry's binary settings go in the project's poetry.toml; a selection drops the lock's tables
         # (sources._select_poetry), so their absence says only some groups or extras were checked.
         out = Plan(POETRY, "poetry.toml", can_build, table="[installer]", narrowed=source.poetry_tables is None)
+    elif source.kind == PDM:
+        # A group selection sets pdm_groups to None (sources._select_pdm_groups).
+        out = Plan(PDM, "pyproject.toml", can_build, table="[tool.pdm.resolution]", narrowed=source.pdm_groups is None)
     elif source.kind == PYLOCK:
         out = Plan(PIP, source.shown, can_build, command=f"pip install -r {shlex.quote(source.shown)}")
     else:
@@ -735,8 +785,8 @@ def plan(source: Source, rows: list[Row], targets: list[Target]) -> Plan:
                 continue
             out.allowed.append(Build(name, version if isinstance(version, str) else None, direct=kind))
             listed.add(key)
-    elif source.kind == POETRY:
-        # Poetry builds them whatever its settings say, so no setting lists them.
+    elif source.kind in (POETRY, PDM):
+        # Poetry and PDM build them whatever their settings say, so no setting lists them.
         out.direct = _source_trees(source)
         # A package from another index that wasn't looked up (a source that gave Poetry no hashes, so the lock
         # records no files): only-binary covers it, and whether it has wheels isn't known.
@@ -882,6 +932,12 @@ def text_lines(
             f"{'2.2.0' if plan.allowed else '2.0.0'} or later):"
         )
         settings = plan.settings()
+    elif plan.installer == PDM:
+        out.append(
+            f"To stop every other package from building, add these keys to the {plan.table} table in {plan.file} "
+            "beside the lock (start the table if there isn't one; PDM 2.15.0 or later):"
+        )
+        settings = plan.settings()
     elif plan.installer == UV and plan.table:
         out.append(
             f"To stop every other package from building, add these keys to the {plan.table} table in {plan.file} "
@@ -920,12 +976,26 @@ def text_lines(
                 "place of these keys."
             )
         )
+    elif plan.installer == PDM:
+        out.append(
+            dim(
+                "PDM before 2.15.0 doesn't apply only-binary to its installs. PDM_ONLY_BINARY and PDM_NO_BINARY, "
+                "where they're set, take the place of these keys, and pdm.toml's don't count."
+            )
+        )
     if plan.allowed and plan.installer == POETRY:
         out.append(
             dim(
                 "A package in no-binary still builds, always from source. Poetry installs what its build needs "
                 "(setuptools, cmake, ...) with its global settings, not poetry.toml's, so these keys don't stop that "
                 "from building, and wheelgap doesn't check it."
+            )
+        )
+    elif plan.allowed and plan.installer == PDM:
+        out.append(
+            dim(
+                "A package in no-binary still builds, always from source. wheelgap doesn't check what its build needs "
+                "(setuptools, cmake, ...) or how PDM installs that."
             )
         )
     elif plan.allowed:
@@ -977,10 +1047,11 @@ def text_lines(
         if len(plan.missing) > 5:
             names += f" and {len(plan.missing) - 5} more"
         out.append(warn(f"! No wheel and no sdist, so these fail to install with or without the settings: {names}."))
-    if plan.direct and plan.installer == POETRY:
+    if plan.direct and plan.installer in (POETRY, PDM):
+        who = "Poetry" if plan.installer == POETRY else "PDM"
         out.append(
             dim(
-                "Poetry builds a git, path or URL dependency whatever these keys say, so it isn't listed: "
+                f"{who} builds a git, path or URL dependency whatever these keys say, so it isn't listed: "
                 f"{', '.join(b.name for b in plan.direct)}."
             )
         )
@@ -1025,8 +1096,11 @@ def text_lines(
             )
         )
         return out
-    if plan.installer == POETRY or plan.command is not None:
-        what = "poetry.toml's installer settings" if plan.installer == POETRY else "an install command's options"
+    if plan.installer in (POETRY, PDM) or plan.command is not None:
+        what = {
+            POETRY: "poetry.toml's installer settings",
+            PDM: "[tool.pdm.resolution]'s binary settings",
+        }.get(plan.installer, "an install command's options")
         out.append(
             dim(
                 f"wheelgap doesn't read {what}, so `wheelgap --fail-on missing` can't be the gate for these: run "
@@ -1150,8 +1224,9 @@ def gate(
     except SourceError as e:
         return {"refused": str(e)}
     if source.kind not in (UV, "requirements"):
-        # A poetry.lock's settings are in poetry.toml, which the check doesn't apply, and a pylock.toml's go on the
-        # install command, which nothing here reads: the gate couldn't see them, so it would pass every build.
+        # A poetry.lock's settings are in poetry.toml and a pdm.lock's in [tool.pdm.resolution], which the check
+        # doesn't apply, and a pylock.toml's go on the install command, which nothing here reads: the gate couldn't
+        # see them, so it would pass every build.
         return {
             "refused": f"{source.label}: the Action's lockdown input takes a project's uv.lock or a requirements file; "
             "run wheelgap lockdown on it for the plan"
