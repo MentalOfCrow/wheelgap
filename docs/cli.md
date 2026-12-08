@@ -1172,11 +1172,12 @@ the targets you check, and so which packages to let through:
   pip builds a `directory`, `vcs` or non-wheel `archive` entry whatever `--only-binary` says, and uv pip refuses to
   unless `--no-binary` names it, so those are listed. Checked with pip 26.3 and uv 0.13.13.
 
-wheelgap reads neither `poetry.toml`'s installer settings, nor `pyproject.toml`'s `[tool.pdm.resolution]` keys, nor
-an install command's options, so for these three `--lockdown` only prints the plan (no `--write`, no
-`--lockdown-format`), and `--fail-on missing` can't be the gate below: run `wheelgap lockdown` again when the lock
-changes. A Pipfile.lock or pixi.lock is refused: what pipenv and pixi can be told to refuse at install time hasn't
-been checked yet.
+For these three `--lockdown` only prints the plan (no `--write`, no `--lockdown-format`). Once the keys are in
+`poetry.toml`, the check applies them to the poetry.lock (see [inputs](inputs.md#poetrylock)), so `--fail-on missing`
+is the gate below. wheelgap reads neither `pyproject.toml`'s `[tool.pdm.resolution]` keys nor an install command's
+options, so for a pdm.lock or a pylock.toml it can't be: run `wheelgap lockdown` again when the lock changes. A
+Pipfile.lock or pixi.lock is refused: what pipenv and pixi can be told to refuse at install time hasn't been checked
+yet.
 
 The settings are **complete** (exit code 0) when they cover every build on the targets checked. They aren't (exit
 code 1, or 0 with [`--exit-zero`](#exit-zero)) when:
