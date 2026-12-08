@@ -4658,6 +4658,32 @@ def test_cli_dockerfile_inputs_uv_exclude_newer(tmp_path, capsys, fake_pypi, mon
         assert (package["error"] is None) if error is None else (error in package["error"])
 
 
+@pytest.mark.parametrize(
+    ("env", "flag", "version"),
+    [
+        ("ENV UV_EXCLUDE_NEWER=2024-05-28", "", "2.32.2"),  # the same answer as --exclude-newer 2024-05-28
+        ("ENV UV_EXCLUDE_NEWER 2024-05-30T00:00:00Z", "", "2.32.3"),
+        ("ENV UV_EXCLUDE_NEWER=2024-05-30T00:00:00Z", "--exclude-newer 2024-05-28", "2.32.2"),  # the flag wins
+    ],
+)
+def test_cli_dockerfile_inputs_env_uv_exclude_newer(tmp_path, capsys, fake_pypi, monkeypatch, env, flag, version):
+    # #1024: ENV UV_EXCLUDE_NEWER is uv's --exclude-newer, for a -r file and for a range on the line.
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(FAKE_INDEX, "requestslike", _REQUESTS_LIKE)
+    path = _context(
+        tmp_path,
+        f"FROM python:3.12\nWORKDIR /app\nCOPY uv.txt ./\n{env}\nRUN uv pip install --system {flag} -r uv.txt\n"
+        f"RUN uv pip install --system {flag} 'requestslike>=2.31,<=2.32.3'\n",
+        ["uv.txt"],
+    )
+    (tmp_path / "uv.txt").write_text("requestslike>=2.31,<=2.32.3\n", encoding="utf-8")
+
+    main(["--dockerfile", str(path), "--dockerfile-inputs", "--json", "--no-cache"])
+    packages = json.loads(capsys.readouterr().out)["packages"]
+    assert [(package["version"], package["error"]) for package in packages] == [(version, None)] * 2
+
+
 def test_cli_dockerfile_inputs_uv_exclude_newer_pin_uploaded_after(tmp_path, capsys, fake_pypi, monkeypatch):
     # A pin uploaded after the cutoff is unknown, since uv won't install it; each install keeps its own cutoff, on
     # one RUN too.
@@ -4760,6 +4786,94 @@ def test_dockerfile_requirements_reads_exclude_newer(tmp_path):
     assert report.exclude_newer == {tmp_path / "requirements.txt": "2024-05-28"}
     assert report.named == [(4, ["six"], True)]
     assert report.named_exclude_newer == ["2024-05-28"]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        "ENV UV_EXCLUDE_NEWER=2024-05-28",
+        "ENV UV_EXCLUDE_NEWER 2024-05-28",
+        "ENV D=2024-05-28\nENV UV_EXCLUDE_NEWER=$D",
+        "ARG D=2024-05-28\nENV UV_EXCLUDE_NEWER=${D}",
+    ],
+)
+def test_dockerfile_requirements_reads_env_uv_exclude_newer(tmp_path, env):
+    # #1024: uv reads ENV UV_EXCLUDE_NEWER as --exclude-newer; pip doesn't read it.
+    path = _context(
+        tmp_path,
+        f"FROM python:3.12\nWORKDIR /app\nCOPY requirements.txt ./\n{env}\n"
+        "RUN uv pip install --system -r requirements.txt six\nRUN pip install idna\n",
+    )
+    report = InputsReport()
+    line = 5 + env.count("\n")
+    assert dockerfile_requirements(path, uv_installs=set(), report=report) == [(line, tmp_path / "requirements.txt")]
+    assert report.exclude_newer == {tmp_path / "requirements.txt": "2024-05-28"}
+    assert report.named_exclude_newer == ["2024-05-28", None]
+
+
+def test_dockerfile_requirements_exclude_newer_flag_over_env(tmp_path):
+    # uv 0.13.12 takes the flag over the variable, and doesn't read the variable then (an empty or bad value too):
+    # with UV_EXCLUDE_NEWER=2020-01-01, `uv pip install --dry-run --no-deps --exclude-newer 2021-01-01 six` picks
+    # six 1.15.0, as without the variable; with UV_EXCLUDE_NEWER= or =bogus it picks 1.15.0 too.
+    for env in ("2020-01-01", "''", "bogus"):
+        path = _context(
+            tmp_path,
+            f"FROM python:3.12\nENV UV_EXCLUDE_NEWER={env}\n"
+            "RUN uv pip install --system --exclude-newer 2021-01-01 six\n",
+        )
+        report = InputsReport()
+        dockerfile_requirements(path, uv_installs=set(), report=report)
+        assert report.named_exclude_newer == ["2021-01-01"]
+
+
+def test_dockerfile_requirements_env_uv_exclude_newer_then_arg_with_no_default(tmp_path):
+    # An ARG with no default leaves the ENV's value, with the usual note that a --build-arg may change it.
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nENV UV_EXCLUDE_NEWER=2024-05-28\nARG UV_EXCLUDE_NEWER\nRUN uv pip install --system six\n",
+    )
+    report = InputsReport()
+    dockerfile_requirements(path, uv_installs=set(), report=report)
+    assert report.named_exclude_newer == ["2024-05-28"]
+    assert [(line, kind) for line, kind, _ in report.notes] == [(3, "arg-unset")]
+
+
+def test_dockerfile_requirements_env_uv_exclude_newer_after_the_install(tmp_path):
+    path = _context(tmp_path, "FROM python:3.12\nRUN uv pip install --system six\nENV UV_EXCLUDE_NEWER=2024-05-28\n")
+    report = InputsReport()
+    dockerfile_requirements(path, uv_installs=set(), report=report)
+    assert report.named_exclude_newer == [None]
+
+
+@pytest.mark.parametrize(
+    ("lines", "message"),
+    [
+        # uv 0.13.12 exits on an empty or unreadable UV_EXCLUDE_NEWER when the line has no --exclude-newer.
+        ("ENV UV_EXCLUDE_NEWER=", ":3: ENV UV_EXCLUDE_NEWER on line 2 must be a date, a timestamp or a duration"),
+        ("ENV UV_EXCLUDE_NEWER='3 years'", ":3: ENV UV_EXCLUDE_NEWER on line 2 must be a date"),
+        # Still refused: a value from a --build-arg, and a value set on the RUN itself.
+        ("ARG UV_EXCLUDE_NEWER=2024-05-28", ":2: ARG UV_EXCLUDE_NEWER may change what pip or uv installs"),
+        ("ARG D\nENV UV_EXCLUDE_NEWER=$D", ":3: ENV UV_EXCLUDE_NEWER may change what pip or uv installs"),
+    ],
+)
+def test_dockerfile_requirements_refuses_env_uv_exclude_newer_it_cant_read(tmp_path, lines, message):
+    path = _context(tmp_path, f"FROM python:3.12\n{lines}\nRUN uv pip install --system six\n")
+    with pytest.raises(DockerfileError, match=re.escape(message)):
+        dockerfile_requirements(path, uv_installs=set(), report=InputsReport())
+
+
+def test_dockerfile_requirements_refuses_run_uv_exclude_newer(tmp_path):
+    path = _context(tmp_path, "FROM python:3.12\nRUN UV_EXCLUDE_NEWER=2024-05-28 uv pip install --system six\n")
+    with pytest.raises(DockerfileError, match="UV_EXCLUDE_NEWER"):
+        dockerfile_requirements(path, uv_installs=set(), report=InputsReport())
+
+
+def test_dockerfile_uv_sync_refuses_env_uv_exclude_newer(tmp_path):
+    with pytest.raises(DockerfileError, match="uv sync with ENV UV_EXCLUDE_NEWER on line 2"):
+        _sync_inputs(
+            tmp_path,
+            "FROM python:3.12\nENV UV_EXCLUDE_NEWER=2024-05-28\nCOPY uv.lock pyproject.toml ./\nRUN uv sync --locked\n",
+        )
 
 
 def test_cli_dockerfile_inputs_uv_bare_name_end_to_end(tmp_path, capsys, fake_pypi, monkeypatch):
@@ -7392,7 +7506,7 @@ _RISKY = (
     "PIP_REQUIRE_HASHES PIP_FIND_LINKS PIP_NO_INDEX PIP_TRUSTED_HOST PIP_CONFIG_FILE PIP_USER PIP_TARGET PIP_PYTHON "
     "PIP_NO_DEPS PIP_UPGRADE_STRATEGY PIP_USE_FEATURE PIP_VERSION PIP_SOMETHING_NEW PIP_index_url UV_INDEX "
     "UV_INDEX_URL UV_DEFAULT_INDEX UV_EXTRA_INDEX_URL UV_FIND_LINKS UV_INDEX_STRATEGY UV_NO_BINARY "
-    "UV_NO_BINARY_PACKAGE UV_NO_BUILD UV_PRERELEASE UV_RESOLUTION UV_EXCLUDE_NEWER UV_CONSTRAINT UV_OVERRIDE "
+    "UV_NO_BINARY_PACKAGE UV_NO_BUILD UV_PRERELEASE UV_RESOLUTION UV_CONSTRAINT UV_OVERRIDE "
     "UV_PYTHON UV_PYTHON_PREFERENCE UV_CONFIG_FILE UV_NO_CONFIG UV_TORCH_BACKEND UV_SOMETHING_NEW"
 ).split()
 

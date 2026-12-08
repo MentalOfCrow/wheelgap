@@ -4817,6 +4817,16 @@ def _key_has_variable(keyword: str, args: str) -> bool:
     return any("$" in word.partition("=")[0] for word in raw)
 
 
+def _known_value(value: str | None, args: str, name: str, before: Mapping[str, str]) -> str | None:
+    """The value an ENV gives `name`: `value` when it is known, else the value as written expanded with the values
+    `before` it (`ENV UV_EXCLUDE_NEWER=$CUTOFF`), or None when that can't be told."""
+    if value is not None:
+        return value
+    written = _written_value(args, name)
+    expanded = _expand_word(written, before) if written is not None else None
+    return expanded[0] if expanded is not None and not expanded[1] else None
+
+
 def _written_value(args: str, name: str, keyword: str = "ENV") -> str | None:
     """The value an ENV or ARG gives `name`, as written (quotes and variables kept), or None if wheelgap can't tell."""
     try:
@@ -5499,6 +5509,9 @@ def _dockerfile_requirements(
     run_error: str | None = None  # an instruction that changes how a later RUN installs
     # (line, host) of each ENV in _MIRROR_SETTINGS that names a listed PyPI mirror, which the installs after it use.
     mirror_env: dict[str, tuple[int, str]] = {}
+    # (line, value as written) of the ENV UV_EXCLUDE_NEWER the installs after it see, which a uv pip install reads as
+    # its --exclude-newer when the line gives none (uv takes the flag over the variable).
+    exclude_newer_env: tuple[int, str] | None = None
     dirs = {"/"}
     copies: list[_Copy] = []
     found: dict[Path, int] = {}
@@ -6176,6 +6189,21 @@ def _dockerfile_requirements(
                         f"line {number}: uv sync with ENV {setting} on line {line} isn't read by "
                         "--dockerfile-inputs: uv checks the lock against the index it is given"
                     )
+        if install.uv and exclude_newer_env is not None and "--exclude-newer" not in install.uv_flags:
+            line, value = exclude_newer_env
+            if install.sync:
+                # uv sync checks the lock's exclude-newer against the one it is given, and may resolve again.
+                raise DockerfileError(
+                    f"line {number}: uv sync with ENV UV_EXCLUDE_NEWER on line {line} isn't read by --dockerfile-inputs"
+                )
+            try:
+                parse_cutoff(value)
+            except ValueError as e:  # uv exits on a value it can't read, an empty one too
+                raise DockerfileError(
+                    f"line {number}: ENV UV_EXCLUDE_NEWER on line {line} must be a date, a timestamp or a duration "
+                    f"uv reads, or uv exits: {e}"
+                ) from None
+            install.exclude_newer = value
         if mirror is not None and (note := (number, "pypi-mirror", _mirror_note(mirror, how))) not in report.notes:
             report.notes.append(note)
         if install.sync:
@@ -6681,6 +6709,12 @@ def _dockerfile_requirements(
                         report.unseen.append((number, f"uses files copied from another stage or image ({what})"))
                 if keyword == "ENV" and name in _MIRROR_SETTINGS and (mirror := _pypi_mirror(value or "")):
                     mirror_env[name] = (number, mirror)  # read as PyPI, with a note on each install that uses it
+                elif (
+                    keyword == "ENV"
+                    and name == "UV_EXCLUDE_NEWER"
+                    and (seen_cutoff := _known_value(value, args, name, before)) is not None
+                ):
+                    exclude_newer_env = (number, seen_cutoff)  # read by each uv pip install after it (read_install)
                 elif keyword == "ENV" and name == "PIP_TRUSTED_HOST" and (value or "").lower() in PYPI_MIRRORS:
                     pass  # trusting a listed mirror's host changes no file pip picks
                 elif _installer_setting(name):

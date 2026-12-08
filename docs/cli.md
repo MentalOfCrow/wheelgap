@@ -378,9 +378,10 @@ which files are picked, and are fine: `PIP_NO_CACHE_DIR`, `PIP_CACHE_DIR`, `PIP_
 `UV_VERSION` (not a uv setting; Dockerfiles use the name for the uv they install). `UV_SYSTEM_PYTHON=1` (or `true`)
 counts as `--system` on later `uv pip install` lines. Any other name that starts with `PIP_` or `UV_`
 (`PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `PIP_NO_BINARY`, `PIP_ONLY_BINARY`, `PIP_CONSTRAINT`, `PIP_PRE`,
-`UV_INDEX…`, `UV_NO_BINARY…`, `UV_PRERELEASE`, `UV_RESOLUTION`, `UV_EXCLUDE_NEWER`, a name wheelgap has never heard
+`UV_INDEX…`, `UV_NO_BINARY…`, `UV_PRERELEASE`, `UV_RESOLUTION`, a name wheelgap has never heard
 of) is an error for the install lines after it, naming the variable and never its value; an `ENV PIP_INDEX_URL`,
-`UV_INDEX_URL` or `UV_DEFAULT_INDEX` set to a listed PyPI mirror is read instead (see **PyPI mirrors** above). An `ARG` with no default
+`UV_INDEX_URL` or `UV_DEFAULT_INDEX` set to a listed PyPI mirror is read instead (see **PyPI mirrors** above), and
+so is an `ENV UV_EXCLUDE_NEWER` (see the upload cutoff below). An `ARG` with no default
 (`ARG PIP_INDEX_URL`) isn't in the build's environment unless `--build-arg` sets it, so it is read as unset, with a
 note; pass the same `--build-arg` to wheelgap if your build does, and it is then an error like any other value. A
 value that only mentions `PIP_` no longer counts.
@@ -608,8 +609,13 @@ with none left isn't picked, and a pin uploaded after it is `unknown`, since uv 
 (or a timestamp with no offset) as the end of that day in the build's local time zone, which wheelgap doesn't know:
 a package with a file uploaded where that end may fall, in any time zone, is `unknown`, so write the cutoff with an
 offset (`2024-05-28T00:00:00Z`) to check it. A duration (`"7 days"`) counts back from the time of the run, with a
-note. A file installed by two `uv pip install` lines with different cutoffs is an error, and so is `UV_EXCLUDE_NEWER`,
-which isn't read.
+note. A file installed by two `uv pip install` lines with different cutoffs is an error.
+
+An `ENV UV_EXCLUDE_NEWER` (with a value written out, or made from earlier `ENV` and `ARG` values) is read as the
+`--exclude-newer` of each `uv pip install` line after it that gives none, as uv reads it: the flag wins over the
+variable, and uv exits on an empty value or one it can't read, so those are errors. Still refused: an `ARG
+UV_EXCLUDE_NEWER` (a `--build-arg` may set it), a value made from an `ARG` with no default, a `UV_EXCLUDE_NEWER=…` set on the `RUN`
+line itself, and a `uv sync` after the `ENV`, since uv checks the lock against it.
 
 **What stays unknown, and is said in the notes:** the pip version the install lines run (a
 `pip install --upgrade pip` line is passed over; wheelgap answers for a current pip), and pip, setuptools and wheel
