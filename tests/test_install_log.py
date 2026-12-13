@@ -1496,3 +1496,12 @@ def test_a_slow_install_on_pypy_says_so(capsys, fake_pypi, tmp_path):
     _, _, err = run(capsys, "--from-log", str(path), "-p", "3.13", "-t", "linux-x86_64", "--no-cache")
     assert "the answers are for CPython and don't say why it built from source there" in err
     assert "why the build failed there" not in err
+
+
+def test_from_log_fix_says_an_sdist_only_release_once(capsys, fake_pypi):
+    # The note already says nowheels publishes only an sdist, so --fix's line keeps its usual wording (#1065).
+    code, out, err = run(capsys, *from_log("uv-built.log", "-t", "linux-x86_64", "--fix"))
+    assert code == 1
+    assert "nowheels 0.9 publishes no wheel for any Python or platform" in err
+    assert "  nowheels 0.9: no newer release has a wheel for linux-x86_64\n" in out
+    assert "only its sdist" not in out

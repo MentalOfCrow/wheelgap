@@ -15,7 +15,7 @@ import sysconfig
 import tempfile
 import tomllib
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import packaging.tags
@@ -4187,6 +4187,13 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace, project: P
                 write_cache=not args.no_cache,
             )
         fix_cells = fix.plan(gaps, targets, source_of, upgrades, fills or [], unlooked, parents)
+        if args.from_log is not None:
+            # --from-log's own note already says these publish only an sdist (#1054): don't say it twice (#1065).
+            noted = {n["name"] for n in from_log_notes if n["kind"] == "sdist-only"}
+            fix_cells = [
+                replace(c, reason=fix.NO_NEWER) if c.reason == fix.SDIST_ONLY and c.row.package.name in noted else c
+                for c in fix_cells
+            ]
         if parents.failed and not quiet:
             n = len(parents.failed)
             which = _names([f"{name} ({why})" for name, why in parents.failed.items()])

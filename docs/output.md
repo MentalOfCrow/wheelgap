@@ -626,7 +626,9 @@ values have `kind` and that kind's keys:
   `null`, or `wheel`, `url`, `sha256` and `unofficial: true`);
 - `"gap_wheel"`: `wheel`, `url`, `sha256` and `unofficial: true`;
 - `"none"`: only when the tracker's feed says where the wheel stands, `upstream` (see
-  [Where a missing wheel stands upstream](#upstream-status)); and `reason` (`no_newer_release`, `loses_wheel`, `uv_may_fork`, `not_looked_up`, `no_binary` or, with
+  [Where a missing wheel stands upstream](#upstream-status)); and `reason` (`no_newer_release`, `sdist_only` (from 0.20.0 on: no newer release has the wheel and the release publishes no
+  wheel for any Python or platform, only its sdist; the text's line says so instead of naming the targets, except under
+  [`--from-log`](cli.md#from-log), whose own note says it), `loses_wheel`, `uv_may_fork`, `not_looked_up`, `no_binary` or, with
   `--deps` or for a `uv.lock`, `held_back`: another package in the resolved tree or the lock requires a range that rules out the newer release
   with the wheel; for a `uv.lock`, only when that package can't be upgraded with it, or the release of the gap
   package uv would land on with it has no wheel there, as [`--fix`](cli.md#fix) describes; otherwise the fix is an

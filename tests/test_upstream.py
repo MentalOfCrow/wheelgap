@@ -11,7 +11,9 @@ from wheelgap import cache, pypi, upstream
 from wheelgap.targets import build_targets
 
 NOWHEELS = ["nowheels==0.9", "-p", "3.14t", "-t", "win-arm64"]
-NO_FIX_LINE = "  nowheels 0.9: no newer release has a wheel for win-arm64\n"
+NO_FIX_LINE = (
+    "  nowheels 0.9: publishes no wheel for any Python or platform, only its sdist (every install builds it)\n"
+)
 ISSUE = "https://github.com/example/nowheels/issues/7"
 PULL = "https://github.com/example/nowheels/pull/9"
 ASK = "https://github.com/example/nowheels/issues"

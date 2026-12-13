@@ -1477,7 +1477,7 @@ def test_fix_names_the_distro_packages(capsys, tmp_path, fake_pypi, fake_files):
 
     _, out, _ = run(capsys, lock, *FIX_TARGETS, "--build-info")
     lines = out.splitlines()
-    head = next(i for i, line in enumerate(lines) if line.startswith("  nowheels 0.9: no newer release has a wheel"))
+    head = next(i for i, line in enumerate(lines) if line.startswith("  nowheels 0.9: publishes no wheel"))
     assert lines[head + 1 : head + 3] == [
         f"    to build it from source on linux-x86_64, {CARGO}{APT} cargo on Debian or Ubuntu ({HEADERS}; {RUSTUP}); "
         + TOOLS_ONLY,

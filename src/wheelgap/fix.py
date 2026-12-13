@@ -57,6 +57,9 @@ from .targets import Target
 UPGRADE, GAP_WHEEL, NONE = "upgrade", "gap_wheel", "none"
 # Why a cell has no fix (`reason` in --json).
 NO_NEWER = "no_newer_release"  # looked up: no newer release has a wheel for the target (and no gap wheel fits)
+# As NO_NEWER, but the release publishes no wheel for any Python or platform, only its sdist (#1065): no other Python
+# or platform helps either.
+SDIST_ONLY = "sdist_only"
 LOSES = "loses_wheel"  # every newer release with a wheel for the target drops one the package has elsewhere
 NOT_LOOKED_UP = "not_looked_up"  # the releases weren't looked up (see the why line), and no gap wheel fits
 NO_BINARY = "no_binary"  # --no-binary: pip uses no wheel for it, so neither an upgrade nor a gap wheel helps
@@ -66,7 +69,9 @@ UV_MAY_FORK = "uv_may_fork"
 # --deps (#821) and uv.lock (#840): a dependency of another package whose requirement leaves the upgrade out.
 HELD_BACK = "held_back"
 # The reasons that mean no fix is known; NOT_LOOKED_UP and UV_MAY_FORK don't, so the summary counts them apart.
-NO_FIX = (NO_NEWER, LOSES, NO_BINARY, HELD_BACK)
+NO_FIX = (NO_NEWER, SDIST_ONLY, LOSES, NO_BINARY, HELD_BACK)
+# The reasons where no release has the wheel, so it waits on upstream (and asking for one helps).
+NO_WHEEL_YET = (NO_NEWER, SDIST_ONLY)
 
 RESOLVE_NOTE = "wheelgap doesn't resolve dependencies: the rest of them must allow these releases."
 # Inputs whose ranged requirement (Package.spec) is the user's own constraint, written in that input.
@@ -123,6 +128,11 @@ def abi3_only(row: Row, target: Target) -> bool:
         f.endswith(".whl") and f not in pkg.yanked and rejection(f, target) == ABI3_ON_FREETHREADED
         for f in pkg.files or []
     )
+
+
+def sdist_only(pkg: Package) -> bool:
+    """Whether the release has files and none is a wheel: it publishes only its sdist, for every Python and platform."""
+    return bool(pkg.files) and not any(f.endswith(".whl") for f in pkg.files or [])
 
 
 def plan(
@@ -212,7 +222,7 @@ def plan(
                 cells.append(Cell(r, t, source, NONE, reason=reason, drops=drops, blocked=blocked))
                 continue
             else:
-                reason = NO_NEWER
+                reason = SDIST_ONLY if sdist_only(r.package) else NO_NEWER
             cells.append(Cell(r, t, source, NONE, reason=reason, abi3_only=abi3_only(r, t)))
     return _one_landing(cells, held_instead, parents)
 
@@ -621,7 +631,7 @@ def buildable_rows(cells: list[Cell]) -> list[Row]:
 def upstream_rows(cells: list[Cell]) -> list[Row]:
     """The rows with a cell with_upstream can answer for: a gap no newer release and no gap wheel fixes. A wheel a
     newer release has (held back, or dropped elsewhere) and a --no-binary package aren't waiting on upstream."""
-    return list({id(c.row): c.row for c in cells if c.kind == NONE and c.reason == NO_NEWER}.values())
+    return list({id(c.row): c.row for c in cells if c.kind == NONE and c.reason in NO_WHEEL_YET}.values())
 
 
 def with_upstream(
@@ -632,7 +642,7 @@ def with_upstream(
     the feed is about PyPI's packages, so it says nothing about any other."""
     out = []
     for c in cells:
-        if c.kind == NONE and c.reason == NO_NEWER and id(c.row) in allowed:
+        if c.kind == NONE and c.reason in NO_WHEEL_YET and id(c.row) in allowed:
             found = upstream.look_up(feed, c.row.package.key, c.target)
             if found is not None:
                 c = replace(c, upstream=found)
@@ -2336,6 +2346,7 @@ def _why_not_looked_up(cells: list[Cell], not_looked_up: dict[int, str]) -> list
 
 REASON_TEXT = {
     NO_NEWER: "no newer release has a wheel",
+    SDIST_ONLY: "publishes no wheel for any Python or platform, only its sdist (every install builds it)",
     LOSES: "every newer release with a wheel drops one it has elsewhere",
     UV_MAY_FORK: "every newer release with a wheel drops one it has on another Python",
     NO_BINARY: "--no-binary, so pip uses no wheel for it",
@@ -2344,6 +2355,8 @@ REASON_TEXT = {
 
 
 def _reason(reason: str, cs: list[Cell], multi_py: bool) -> str:
+    if reason == SDIST_ONLY:  # the same for every target, so none is named
+        return REASON_TEXT[reason]
     text = f"{REASON_TEXT[reason]} for {_labels(cs, multi_py)}"
     drops = list(dict.fromkeys(c.drops for c in cs if c.drops))
     if reason == HELD_BACK:  # the newer release with the wheel, what rules it out, and what brings that in
@@ -2389,7 +2402,7 @@ def _none_line(name: str, pinned: str, cs: list[Cell], multi_py: bool, ask: str 
         where = "" if folder is None else " in the project folder" if folder == "." else f" in {code(folder)}"
         line += f"; uv may fork {code(name)} per Python: try {code(command)}{where} and run wheelgap again"
     # Asking upstream helps only where no release has the wheel, not for a wheel dropped elsewhere or --no-binary.
-    return line + (f"; ask for a wheel: {ask}" if ask and any(c.reason == NO_NEWER for c in cs) else "")
+    return line + (f"; ask for a wheel: {ask}" if ask and any(c.reason in NO_WHEEL_YET for c in cs) else "")
 
 
 # What build_packages leaves out, in the text, Markdown and MCP output alike: [build-system] requires name the build
