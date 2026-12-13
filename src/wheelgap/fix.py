@@ -87,7 +87,7 @@ class Cell:
     version: str | None = None  # UPGRADE: the release to move to (HELD_BACK: the newer release with the wheel)
     fill: gapwheels.Fill | None = None  # an unofficial gap wheel of the pinned version (for UPGRADE, the fallback)
     reason: str | None = None  # NONE: one of the reasons above
-    # NONE with NO_NEWER: where the wheel stands upstream, when the tracker's feed says (upstream.py, #1030)
+    # NONE with NO_NEWER or SDIST_ONLY: where the wheel stands upstream, if the tracker's feed says (upstream.py, #1030)
     upstream: upstream.State | None = None
     abi3_only: bool = False  # NONE, on a free-threaded target: the release has abi3 wheels for its platform only
     # LOSES and UV_MAY_FORK: the nearest newer release with a wheel for the target, and the targets it has none for
@@ -131,8 +131,14 @@ def abi3_only(row: Row, target: Target) -> bool:
 
 
 def sdist_only(pkg: Package) -> bool:
-    """Whether the release has files and none is a wheel: it publishes only its sdist, for every Python and platform."""
-    return bool(pkg.files) and not any(f.endswith(".whl") for f in pkg.files or [])
+    """Whether the release has files and none is a wheel: it publishes only its sdist, for every Python and platform.
+    Only where `files` is the whole release: not a lock that records some of them (partial_files) or a cutoff
+    (exclude_newer) that may leave out wheels uploaded after the sdist. Files --hash or Requires-Python ruled out
+    are still the release's, so a wheel among them counts."""
+    if not pkg.files or pkg.partial_files or pkg.exclude_newer is not None:
+        return False
+    names = [*pkg.files, *pkg.hash_rejected, *pkg.requires_python_rejected]
+    return not any(name.endswith(".whl") for name in names)
 
 
 def plan(
@@ -224,7 +230,11 @@ def plan(
             else:
                 reason = SDIST_ONLY if sdist_only(r.package) else NO_NEWER
             cells.append(Cell(r, t, source, NONE, reason=reason, abi3_only=abi3_only(r, t)))
-    return _one_landing(cells, held_instead, parents)
+    cells = _one_landing(cells, held_instead, parents)
+    # A row another target can be fixed for has a way out after all: its "no wheel for any Python or platform" line
+    # would read as if nothing helps, so its unfixed targets get the usual line, naming them (#1065).
+    fixed = {id(c.row) for c in cells if c.kind != NONE}
+    return [replace(c, reason=NO_NEWER) if c.reason == SDIST_ONLY and id(c.row) in fixed else c for c in cells]
 
 
 def _one_landing(cells: list[Cell], held_instead: dict[int, Cell], parents: UvParents) -> list[Cell]:

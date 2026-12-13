@@ -572,9 +572,9 @@ def test_diff_fix_is_exactly_what_fix_says_for_the_new_lockfile(fake_pypi, gap_w
     nativeext = data["new"][0]["targets"]
     assert {t: side["fix"] for t, side in nativeext.items()} == main["nativeext"]
     assert nativeext["linux-x86_64"]["fix"]["kind"] == "gap_wheel"
-    assert nativeext["musl-aarch64"]["fix"] == {
+    assert nativeext["musl-aarch64"]["fix"] == {  # a gap wheel fixes linux-x86_64, so it's the usual reason
         "kind": "none",
-        "reason": "sdist_only",
+        "reason": "no_newer_release",
         "abi3_only": False,
         "build_packages": None,
     }
@@ -652,10 +652,7 @@ def test_the_report_shows_each_fix_and_how(fake_pypi, gap_wheels, capsys, armlib
     assert lines[5] == "<tr><th>Package</th><th>Version</th><th>Target</th><th>Status</th><th>Fix</th></tr>"
     assert lines[6].endswith("<td>✓ → ● source</td><td>upgrade to <code>1&#46;6&#46;0</code></td></tr>")
     assert lines[7].endswith(f"<td>(new) → ● source</td><td>an unofficial gap wheel: {ac.code(GAP_WHEEL)}</td></tr>")
-    assert lines[8].endswith(
-        "<td>(new) → ● source</td><td>no fix yet: publishes no wheel for any Python or platform&#44; "
-        "only its sdist &#40;every install builds it&#41;</td></tr>"
-    )
+    assert lines[8].endswith("<td>(new) → ● source</td><td>no fix yet: no newer release has a wheel</td></tr>")
     how = lines[lines.index("</table>") + 1 :]
     assert how[:3] == ["", "<p>How to fix:</p>", "<ul>"] and how[-1] == "</ul>"
     shown = html.unescape(text)

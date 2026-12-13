@@ -414,7 +414,7 @@
                 "gaps": {"type": "integer", "minimum": 0, "description": "Gap cells: the sum of the other five."},
                 "upgrade": {"type": "integer", "minimum": 0, "description": "Gap cells a newer official release fixes."},
                 "gap_wheel": {"type": "integer", "minimum": 0, "description": "Gap cells no newer release fixes (or whose releases weren't looked up) but an unofficial gap wheel fills."},
-                "none": {"type": "integer", "minimum": 0, "description": "Gap cells with no fix known: kind none with reason no_newer_release, loses_wheel or no_binary."},
+                "none": {"type": "integer", "minimum": 0, "description": "Gap cells with no fix known: kind none with reason no_newer_release, sdist_only, loses_wheel, no_binary or held_back."},
                 "not_looked_up": {"type": "integer", "minimum": 0, "description": "Gap cells of kind none with reason not_looked_up: not checked for an upgrade, so not known to have no fix."},
                 "uv_may_fork": {"type": "integer", "minimum": 0, "description": "Gap cells of kind none with reason uv_may_fork."}
             }

@@ -330,7 +330,7 @@ def test_json_key_only_with_fix(capsys, fake_pypi, gap_wheels):
             },
             "3.14 win-arm64": {
                 "kind": "none",
-                "reason": "sdist_only",
+                "reason": "no_newer_release",
                 "abi3_only": False,
                 "build_packages": None,
             },
@@ -1305,7 +1305,7 @@ def test_fix_leads_with_the_upgrade_and_keeps_the_exit_code(capsys, fake_pypi, g
         f"{fix.RESOLVE_NOTE}\n"
         "\n"
         "No fix yet:\n"
-        "  nowheels 0.9: publishes no wheel for any Python or platform, only its sdist (every install builds it)\n"
+        "  nowheels 0.9: no newer release has a wheel for win-amd64\n"
         "\n"
         f"{gapwheels.FALLBACK_HEAD}\n"
         "  fixme 1.0: win-arm64 (if you can't upgrade fixme)\n"
@@ -1383,7 +1383,7 @@ def test_fix_json_has_each_cells_fix_and_a_summary(capsys, fake_pypi, gap_wheels
     }
     assert fixes["nowheels"] == {
         "win-arm64": {"kind": "gap_wheel", **fallback, "wheel": FT_WHEEL, "url": DOWNLOAD + FT_WHEEL},
-        "win-amd64": {"kind": "none", "reason": "sdist_only", "abi3_only": False, "build_packages": None},
+        "win-amd64": {"kind": "none", "reason": "no_newer_release", "abi3_only": False, "build_packages": None},
     }
     # The existing keys are unchanged: every filled cell is in gap_wheels, the fallback one too.
     assert [(w["name"], w["target"]) for w in data["gap_wheels"]] == [("fixme", "win-arm64"), ("nowheels", "win-arm64")]
@@ -1408,7 +1408,7 @@ def test_fix_markdown_leads_with_the_upgrade(capsys, fake_pypi, gap_wheels, tmp_
         "\n"
         "No fix yet:\n"
         "\n"
-        "- `nowheels 0.9`: publishes no wheel for any Python or platform, only its sdist (every install builds it)\n"
+        "- `nowheels 0.9`: no newer release has a wheel for win-amd64\n"
         "\n"
         "#### Gap wheels\n"
         "\n"
@@ -4427,3 +4427,12 @@ def test_a_release_with_only_an_sdist_says_so(capsys, fake_pypi):
     assert {c["reason"] for c in fixes["fastlib"].values()} == {"no_newer_release"}
     assert {c["reason"] for c in fixes["winonly"].values()} == {"no_newer_release"}
     assert data["fix_summary"]["none"] == 6  # still counted as no fix
+
+
+def test_a_row_another_target_can_fix_keeps_the_usual_line(capsys, fake_pypi, gap_wheels):
+    # #1065: nowheels publishes only an sdist, but a gap wheel fills 3.14t, so "no Python or platform helps" would be
+    # wrong: the unfixed target is named as usual.
+    gap_wheels.add("nowheels", "0.9", "nowheels-0.9-cp314-cp314t-win_arm64.whl", sha256="cd" * 32)
+    _, out, _ = run(capsys, *NOWHEELS, "-p", "3.14", "--fix")
+    assert "  nowheels 0.9: no newer release has a wheel for 3.14 win-arm64\n" in out
+    assert SDIST_ONLY not in out
